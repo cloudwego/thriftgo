@@ -127,3 +127,61 @@ func TestPreserve(t *testing.T) {
 	check(err)
 	test.Assert(t, len(ast.Structs) == 0)
 }
+
+// Both branches use the same AST, but each needs a different declaration.
+func TestTrimSharedInclude(t *testing.T) {
+	ast, err := parser.ParseBatchString("root.thrift", map[string]string{
+		"root.thrift": `include "left.thrift"
+include "right.thrift"
+service API { left.Left get(1: right.Right req) }`,
+		"left.thrift": `include "leaf.thrift"
+struct Left { 1: leaf.A a }`,
+		"right.thrift": `include "leaf.thrift"
+struct Right { 1: leaf.B b }`,
+		"leaf.thrift": `struct A { 1: i32 a }
+struct B { 1: i32 b }
+struct Unused { 1: string value }`,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := semantic.ResolveSymbols(ast); err != nil {
+		t.Fatal(err)
+	}
+	got, err := TrimAST(&TrimASTArg{Ast: ast})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The two paths to leaf both contribute to the public statistics.
+	want := TrimResultInfo{StructsTotal: 13, FieldsTotal: 9, StructsTrimmed: 2, FieldsTrimmed: 2}
+	if *got != want {
+		t.Fatalf("got %+v, want %+v", *got, want)
+	}
+	if len(ast.Includes) != 2 {
+		t.Fatal("expected both branches to be retained")
+	}
+	for _, branch := range ast.Includes {
+		if len(branch.Reference.Includes) != 1 {
+			t.Fatalf("%s lost its shared include", branch.Path)
+		}
+		structs := branch.Reference.Includes[0].Reference.Structs
+		if len(structs) != 2 || structs[0].Name != "A" || structs[1].Name != "B" {
+			t.Fatalf("expected only A and B in the shared include of %s", branch.Path)
+		}
+	}
+}
+
+// Keep every edge so the shared subgraphs reach both counting and trimming.
+func BenchmarkTrimSharedIncludes(b *testing.B) {
+	ast := fixtureDiamond(12)
+	for file := range ast.DepthFirstSearch() {
+		file.Enums = []*parser.Enum{{Name: "Keep", Values: []*parser.EnumValue{{Name: "One", Value: 1}}}}
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := TrimAST(&TrimASTArg{Ast: ast}); err != nil {
+			b.Fatal(err)
+		}
+	}
+}

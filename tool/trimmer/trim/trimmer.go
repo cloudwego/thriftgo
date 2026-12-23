@@ -43,8 +43,6 @@ type Trimmer struct {
 	forceTrimming          bool
 	preservedStructsMap    map[string]struct{}
 	disablePreserveComment bool
-	structsTrimmed         int
-	fieldsTrimmed          int
 	extServices            []*parser.Service
 	PreservedFiles         []string
 	preserveFileStructs    map[*parser.StructLike]struct{}
@@ -169,12 +167,11 @@ func doTrimAST(ast *parser.Thrift, trimMethods []string, forceTrimming, matchGoN
 
 	trimmer.disablePreserveComment = disablePreserveComment
 
-	trimmer.countStructs(ast)
-	originStructsNum := trimmer.structsTrimmed
-	originFieldNum := trimmer.fieldsTrimmed
+	before := countStructs(ast, make(map[*parser.Thrift]trimCounts))
 	trimmer.loadPreserveFiles(ast, preserveFiles)
 	trimmer.markAST(ast)
 	trimmer.traversal(ast, ast.Filename)
+	after := countStructs(ast, make(map[*parser.Thrift]trimCounts))
 	if path := parser.CircleDetect(ast); len(path) > 0 {
 		return nil, fmt.Errorf("found include circle:\n\t%s", path)
 	}
@@ -195,10 +192,10 @@ func doTrimAST(ast *parser.Thrift, trimMethods []string, forceTrimming, matchGoN
 	}
 
 	return &TrimResultInfo{
-		StructsTrimmed: trimmer.structsTrimmed,
-		FieldsTrimmed:  trimmer.fieldsTrimmed,
-		StructsTotal:   originStructsNum,
-		FieldsTotal:    originFieldNum,
+		StructsTrimmed: before.structs - after.structs,
+		FieldsTrimmed:  before.fields - after.fields,
+		StructsTotal:   before.structs,
+		FieldsTotal:    before.fields,
 	}, nil
 }
 
@@ -228,23 +225,37 @@ func Trim(files, includeDir []string, outDir string) error {
 	return nil
 }
 
-func (t *Trimmer) countStructs(ast *parser.Thrift) {
-	t.structsTrimmed += len(ast.Structs) + len(ast.Includes) + len(ast.Services) + len(ast.Unions) + len(ast.Exceptions)
+type trimCounts struct {
+	structs, fields int
+}
+
+// TrimResultInfo counts shared definitions once per include path. Reuse the
+// subtree totals for each incoming edge without walking its descendants again.
+func countStructs(ast *parser.Thrift, memo map[*parser.Thrift]trimCounts) trimCounts {
+	if counts, ok := memo[ast]; ok {
+		return counts
+	}
+	var counts trimCounts
+	counts.structs = len(ast.Structs) + len(ast.Includes) + len(ast.Services) + len(ast.Unions) + len(ast.Exceptions)
 	for _, v := range ast.Structs {
-		t.fieldsTrimmed += len(v.Fields)
+		counts.fields += len(v.Fields)
 	}
 	for _, v := range ast.Services {
-		t.fieldsTrimmed += len(v.Functions)
+		counts.fields += len(v.Functions)
 	}
 	for _, v := range ast.Unions {
-		t.fieldsTrimmed += len(v.Fields)
+		counts.fields += len(v.Fields)
 	}
 	for _, v := range ast.Exceptions {
-		t.fieldsTrimmed += len(v.Fields)
+		counts.fields += len(v.Fields)
 	}
 	for _, v := range ast.Includes {
-		t.countStructs(v.Reference)
+		child := countStructs(v.Reference, memo)
+		counts.structs += child.structs
+		counts.fields += child.fields
 	}
+	memo[ast] = counts
+	return counts
 }
 
 // make and init a trimmer with related parameters
