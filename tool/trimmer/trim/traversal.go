@@ -20,6 +20,14 @@ import (
 
 // traverse and remove the unmarked part of ast
 func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
+	t.trimOnce(ast, filename, make(map[*parser.Thrift]bool))
+}
+
+func (t *Trimmer) trimOnce(ast *parser.Thrift, filename string, visited map[*parser.Thrift]bool) {
+	if visited[ast] {
+		return
+	}
+	visited[ast] = true
 	currentMap := t.marks[filename]
 
 	listInclude := make([]*parser.Include, 0, len(ast.Includes))
@@ -27,7 +35,7 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 		_, ok := currentMap[ast.Includes[i]]
 		if ok || len(ast.Includes[i].Reference.Constants)+
 			len(ast.Includes[i].Reference.Enums)+len(ast.Includes[i].Reference.Typedefs) > 0 {
-			t.traversal(ast.Includes[i].Reference, filename)
+			t.trimOnce(ast.Includes[i].Reference, filename, visited)
 			listInclude = append(listInclude, ast.Includes[i])
 		}
 	}
@@ -38,7 +46,6 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 		_, ok := currentMap[ast.Structs[i]]
 		if ok || t.checkPreserve(ast.Structs[i]) {
 			listStruct = append(listStruct, ast.Structs[i])
-			t.fieldsTrimmed -= len(ast.Structs[i].Fields)
 		}
 	}
 	ast.Structs = listStruct
@@ -48,7 +55,6 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 		_, ok := currentMap[ast.Unions[i]]
 		if ok || t.checkPreserve(ast.Unions[i]) {
 			listUnion = append(listUnion, ast.Unions[i])
-			t.fieldsTrimmed -= len(ast.Unions[i].Fields)
 		}
 	}
 	ast.Unions = listUnion
@@ -58,7 +64,6 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 		_, ok := currentMap[ast.Exceptions[i]]
 		if ok || t.checkPreserve(ast.Exceptions[i]) {
 			listException = append(listException, ast.Exceptions[i])
-			t.fieldsTrimmed -= len(ast.Exceptions[i].Fields)
 		}
 	}
 	ast.Exceptions = listException
@@ -78,7 +83,6 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 				ast.Services[i].Functions = trimmedMethods
 			}
 			listService = append(listService, ast.Services[i])
-			t.fieldsTrimmed -= len(ast.Services[i].Functions)
 		}
 	}
 	ast.Services = listService
@@ -86,6 +90,4 @@ func (t *Trimmer) traversal(ast *parser.Thrift, filename string) {
 	for _, inc := range ast.Includes {
 		inc.Used = nil
 	}
-
-	t.structsTrimmed -= len(ast.Structs) + len(ast.Includes) + len(ast.Services) + len(ast.Unions) + len(ast.Exceptions)
 }
